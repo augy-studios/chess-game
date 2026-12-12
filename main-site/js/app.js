@@ -7,7 +7,7 @@ import { initLeaderboard } from "./leaderboard.js";
 import { initSettings } from "./settings.js";
 import { initFullscreen } from "./fullscreen.js";
 
-/* Theme modal, per uwuapps-theme.md section 6. */
+/* Theme modal, per docs/uwuapps-theme.md section 6. */
 
 function buildThemeModal() {
   const grid = document.getElementById("swatchGrid");

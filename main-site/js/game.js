@@ -100,13 +100,13 @@ function saveSetup() {
 const MODE_NOTES = {
   computer: "Scored on the leaderboard when the game starts while you are online.",
   local: "Two players taking turns on this device. Not scored.",
-  network: "Play someone on the same wifi, or sharing a hotspot. Scored when started online.",
+  network: "Play someone on another device, best on the same wifi or a hotspot. Scored when started online.",
 };
 
 const MODE_NOTES_4 = {
   computer: "You and three computers. Four-player games are not scored.",
   local: "Four players taking turns on this device. Not scored.",
-  network: "Up to four devices on the same wifi, or sharing a hotspot. The computer plays any empty seat. Not scored.",
+  network: "Up to four devices, best on the same wifi or a hotspot. The computer plays any empty seat. Not scored.",
 };
 
 const RULES_NOTES = {

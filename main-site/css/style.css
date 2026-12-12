@@ -1134,7 +1134,7 @@ body {
   .is-full.tray-open .page { padding-right: calc(24px + 8px + var(--glass-btn) + var(--hud-edge) + 4px); }
 }
 
-/* Update bar, per update-bar-spec.md. Quieter than the header, full width,
+/* Update bar, per docs/update-bar-spec.md. Quieter than the header, full width,
    tinted enough to read as a notice. */
 .update-notice {
   flex: none;
