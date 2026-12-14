@@ -236,6 +236,33 @@ function onStartFour() {
   four.launch({ mode: setup.mode, teams, level: setup.level, colourChoice: setup.mode === "local" ? null : colourChoice, time });
 }
 
+// What this device would host with for an online match of `size` players
+// (2, or 3 and 4 for the four-player game), and a few short strings that
+// show it to the others. Null if the time limit is not a valid one.
+export function matchOptions(size) {
+  const time = timeFromSetup();
+  if (time === undefined) {
+    $("timeNote").textContent = `Enter a whole number of minutes, ${MIN_MINUTES} to ${MAX_MINUTES}.`;
+    shake($("customMinutes"));
+    return null;
+  }
+  const minutes = setup.time === "custom" ? setup.custom : setup.time;
+  const limit = time ? `${minutes} min ${setup.split === "total" ? "total" : "each"}` : "No limit";
+  if (size === 2) {
+    const sideChoice = setup.side === "seed" ? null : setup.side;
+    return {
+      plan: { seed: null, variant: setup.variant, side: sideChoice, time },
+      settings: { start: setup.variant === "960" ? "Chess960" : "Standard", time: limit },
+    };
+  }
+  const teams = setup.rules === "teams";
+  const colourChoice = setup.colour === "seed" ? null : Number(setup.colour);
+  return {
+    plan: { players: 4, teams, level: setup.level, side: colourChoice, time },
+    settings: { game: "Four-player", rules: teams ? "Teams" : "Free-for-all", time: limit },
+  };
+}
+
 function setLaunching(on) {
   launching = on;
   $("againBtn").disabled = on;

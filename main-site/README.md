@@ -229,6 +229,33 @@ To test the relay on purpose, open the console on the guest and run
 then check the selected pair in `chrome://webrtc-internals` or
 `about:webrtc`: it should have a `relay` candidate.
 
+## Online matches
+
+"Find a match" on the network setup screen pairs strangers who are searching
+at the same time, then plays over the usual peer-to-peer pairing (STUN, then
+the Cloudflare relay). The searcher picks 2, 3 or 4 players (3 and 4 are the
+four-player game; empty seats go to the computer) and only players who chose
+the same size are matched. Two-player matches are scored like any network game.
+
+- `POST /api/match` (`main-site/api/match.js`, client `main-site/js/matchmaking.js`)
+  polls a queue shared by every uwugames app, `uwugames_matchmaking`
+  (`migrations/003_uwugames_matchmaking.sql`, already applied).
+- Skill first: the server works out the browser's percentile (0 to 1) from its
+  own ranked history, `uwuchess_match_skill` in
+  `migrations/004_uwuchess_match_skill.sql`, called by `api/_lib/skill.js`:
+  the mean of its best three scores among games it started (computer games, and
+  a network game's host side; a guest side has no client key), against everyone's.
+  Unrated is null, treated as 0.5, and a missing function also means unrated.
+  The window starts at plus or minus 0.1 and after 30 seconds anyone matches.
+- The longest-waiting player hosts, with their code and options (shown to the
+  others on "Match found"). The host starts at once when the size is reached,
+  or after 30 seconds with at least two present; guests retry a host that has
+  not reached the broker for about 20 seconds.
+- Display names come from the leaderboard name in settings.
+- Run migrations 003 and 004 in the Supabase SQL editor (safe to run again).
+- Add a Vercel Firewall rule by hand: `/api/match`, keyed by IP, 120 requests
+  per 60 seconds, Deny.
+
 ## Offline and updates
 
 Everything the page loads is precached, the computer's worker and the Jua
