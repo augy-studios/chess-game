@@ -95,6 +95,12 @@ computer players. Cancel works at any time.
 - Run migrations 003 and 004 in the Supabase SQL editor (safe to run again).
 - Add a Vercel Firewall rule by hand: `/api/match`, keyed by IP, 120 requests
   per 60 seconds, Deny.
+- Reload: the match is remembered in this tab (sessionStorage `uwuchess.onlineMatch`,
+  15 minutes; cleared on leaving or cancelling). After a reload the host reopens
+  the same code as an ordinary party (its personal host code is untouched, no
+  auto-start, no new search) and guests rejoin it with the usual retries. A game
+  in progress is not restored: it lands in the lobby. A four-player match that fell
+  back to "playing with 3 computer players" is a local game, never reopened as a party.
 
 ## Live chat
 
