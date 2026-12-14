@@ -45,6 +45,44 @@ expect("readChat: bad from", readChat({ from: 3, name: "x", text: "y" }) === nul
 expect("readChat: cleans again", !/shit/i.test(readChat({ from: "host", name: "Host", text: "shit" }).text));
 expect("readChat: empty dropped", readChat({ from: "host", name: "Host", text: "" }) === null);
 
+// Hidden player id.
+const pidMod = await import("../main-site/js/player-id.js");
+const fakeStorage = (initial) => {
+  const m = new Map(initial ? [["uwugames.playerId", initial]] : []);
+  return { m, getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) };
+};
+globalThis.localStorage = fakeStorage();
+const pm1 = await import("../main-site/js/player-id.js?a");
+const first = pm1.getPlayerId();
+expect("pid: stable across calls", pm1.getPlayerId() === first && localStorage.m.get("uwugames.playerId") === first);
+expect("pid: read back by a fresh load", (await import("../main-site/js/player-id.js?b")).getPlayerId() === first);
+globalThis.localStorage = fakeStorage("junk!!");
+const pm2 = await import("../main-site/js/player-id.js?c");
+const second = pm2.getPlayerId();
+expect("pid: junk replaced", second !== "junk!!" && pm2.validPlayerId(second) && localStorage.m.get("uwugames.playerId") === second);
+delete globalThis.localStorage;
+const good = "abcd1234-efgh";
+expect("validPlayerId: good", pidMod.validPlayerId(good) === good);
+expect(
+  "validPlayerId: rejects bad",
+  [null, undefined, 5, {}, [], "short", "x".repeat(65), "has space 1234", "semi;colon-1234", "emoji-1234567-\u{1F600}"].every((b) => pidMod.validPlayerId(b) === null)
+);
+const r2 = makeHostRelay();
+const pid = "11111111-2222-3333-4444-555555555555";
+r2.ban("peerA", "clientA", pid);
+expect("pid ban: refused under a new peer id and client", r2.isBanned("peerZ", "clientZ", pid));
+expect("pid ban: other pids and junk fine", !r2.isBanned("peerZ", "clientZ", "99999999-2222-3333-4444-555555555555") && !r2.isBanned("peerZ", "clientZ", "bad pid") && !r2.isBanned("peerZ", "clientZ", undefined));
+r2.ban("p", "c", "junk");
+expect("pid ban: junk pid not stored", r2.pids().length === 1);
+const r3 = makeHostRelay();
+r3.restorePids(JSON.parse(JSON.stringify(r2.pids())));
+expect("pid ban: survives a host reload on the same code", r3.isBanned("new", "new", pid));
+r3.restorePids("nope");
+r3.restorePids(Array.from({ length: 80 }, (_, i) => `abcdefgh-${i}`));
+expect("pid ban: capped at 50", r3.pids().length === 50);
+r3.reset();
+expect("pid ban: cleared with the session", !r3.isBanned("new", "new", pid) && r3.pids().length === 0);
+
 if (failures.length) {
   console.error("FAIL:\n  " + failures.join("\n  "));
   process.exit(1);

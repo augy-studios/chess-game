@@ -4,17 +4,22 @@
 // (no DOM, so it can be tested in node) and the chat panel.
 
 import { cleanChat, makeRateLimit, chatEnabled, setChatEnabled, QUICK_CHAT, CHAT_MAX, CHAT_KEEP } from "./chat-core.js";
+import { validPlayerId } from "./player-id.js";
+
+export const MAX_BANNED_PIDS = 50;
 
 /* ---- the host's side, no DOM ---- */
 
 // One per hosted session. accept() is the whole host rule for a message from
 // a guest (or the host's own): clean it, drop it if nothing is left, then the
 // per-sender limit. ban() remembers a removed guest's peer id and client id
-// for the rest of the session.
+// for the rest of the session, and the hidden player id (player-id.js) if it
+// sent a valid one, so a reload with a new peer id does not get back in.
 export function makeHostRelay() {
   const limit = makeRateLimit();
   const peers = new Set();
   const clients = new Set();
+  const pids = new Set();
   return {
     accept(id, raw, now = Date.now()) {
       const text = cleanChat(raw);
@@ -22,12 +27,22 @@ export function makeHostRelay() {
       if (!limit.allow(id, now)) return { action: "slow" };
       return { action: "send", text };
     },
-    ban(peer, client) {
+    ban(peer, client, pid) {
       if (peer) peers.add(peer);
       if (client) clients.add(client);
+      if (validPlayerId(pid) && pids.size < MAX_BANNED_PIDS) pids.add(validPlayerId(pid));
     },
-    isBanned(peer, client) {
-      return peers.has(peer) || (Boolean(client) && clients.has(client));
+    isBanned(peer, client, pid) {
+      const id = validPlayerId(pid);
+      return peers.has(peer) || (Boolean(client) && clients.has(client)) || (id !== null && pids.has(id));
+    },
+    // The banned player ids, kept across a host reload on the same code.
+    pids() {
+      return [...pids];
+    },
+    restorePids(list) {
+      if (!Array.isArray(list)) return;
+      for (const pid of list) if (validPlayerId(pid) && pids.size < MAX_BANNED_PIDS) pids.add(pid);
     },
     forget(id) {
       limit.forget(id);
@@ -35,6 +50,7 @@ export function makeHostRelay() {
     reset() {
       peers.clear();
       clients.clear();
+      pids.clear();
     },
   };
 }

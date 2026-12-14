@@ -62,6 +62,7 @@ import { copyText, escapeHtml, hydrateIcons, store } from "./ui.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { clientKey as apiClientKey } from "./api.js";
 import { getSettings } from "./settings.js";
+import { getPlayerId, validPlayerId } from "./player-id.js";
 import { ONLINE_KEY, packOnline, unpackOnline } from "./resume.js";
 import { makeHostRelay, readChat, initChat, showChat, showSlow, chatSystem, chatActive, resetChat, chatHasContent, forgetChatPerson } from "./chat.js";
 
@@ -69,6 +70,9 @@ const HOST_CODE_KEY = "uwuchess.hostCode";
 const LAST_CODE_KEY = "uwuchess.lastCode";
 const CLIENT_KEY = "uwuchess.client";
 const MATCH_SIZE_KEY = "uwuchess.matchSize";
+// sessionStorage: the hidden ids of guests this host removed (a JSON array,
+// at most 50), so a reload that hosts the same code keeps them out.
+const BANNED_PIDS_KEY = "uwuchess.bannedPids";
 // sessionStorage: the code that last needed the relay, so a reconnect in this
 // tab goes straight to it instead of failing the direct path for 15 seconds.
 const RELAY_KEY = "uwuchess.relayCode";
@@ -127,6 +131,7 @@ let prefetchTimer = null;
 // host, by peer id: when it was last heard from, and its client id.
 const lastHeard = new Map();
 const clients = new Map();
+const pids = new Map(); // peer id -> hidden player id, host only, never sent on
 // host, four players: per colour, "host", "open", "cpu", or { client }.
 let seats = null;
 // guest, four players: the last lobby, while waiting for the game.
@@ -243,6 +248,11 @@ async function startHosting(next, { fixedCode = null, online = null, resumed = f
   netGame = 0;
   lastHeard.clear();
   clients.clear();
+  pids.clear();
+  // The same code again after a reload keeps its removed guests out; a
+  // brand-new game starts with none saved.
+  if (resumed) relay.restorePids(readBannedPids());
+  else session.remove(BANNED_PIDS_KEY);
   if (fixedCode) {
     // An online match's code is for this match only; the stored one stays.
     code = fixedCode;
@@ -277,7 +287,7 @@ async function startHosting(next, { fixedCode = null, online = null, resumed = f
 
   const mine = new Host({ maxGuests: fourUp() ? 3 : 1 });
   host = mine;
-  mine.refuse = (peer, client) => relay.isBanned(peer, client);
+  mine.refuse = (peer, client, pid) => relay.isBanned(peer, client, pid);
   mine.addEventListener("status", ({ detail }) => {
     if (host !== mine) return;
     if (detail.taken && resuming && !match) {
@@ -306,6 +316,8 @@ async function startHosting(next, { fixedCode = null, online = null, resumed = f
     if (host !== mine) return;
     const client = detail.metadata?.client;
     clients.set(detail.id, typeof client === "string" && CLIENT.test(client) ? client : detail.id);
+    const pid = validPlayerId(detail.metadata?.pid);
+    if (pid) pids.set(detail.id, pid);
     lastHeard.set(detail.id, Date.now());
   });
   mine.addEventListener("message", ({ detail }) => {
@@ -315,6 +327,7 @@ async function startHosting(next, { fixedCode = null, online = null, resumed = f
     if (host !== mine) return;
     lastHeard.delete(detail.id);
     clients.delete(detail.id);
+    pids.delete(detail.id);
     renderLobby();
     if (fourUp() && !netGameOn()) broadcast();
     four.refresh();
@@ -364,6 +377,7 @@ function stopHosting() {
   resuming = null;
   clearOnline();
   relay.reset();
+  session.remove(BANNED_PIDS_KEY);
   resetChat();
   host?.close();
   host = null;
@@ -417,6 +431,15 @@ function endMatch() {
 
 function clearOnline() {
   session.remove(ONLINE_KEY);
+}
+
+function readBannedPids() {
+  try {
+    const list = JSON.parse(session.get(BANNED_PIDS_KEY) ?? "[]");
+    return Array.isArray(list) ? list.slice(0, 50) : [];
+  } catch {
+    return [];
+  }
 }
 
 // After a reload: the match from this tab comes back as an ordinary party.
@@ -853,7 +876,9 @@ function kickGuest(key) {
   const peer = fourUp() ? peerOf(colour) : [...host.links.keys()][0];
   if (!peer) return;
   const name = fourUp() ? COLOUR_NAMES[colour] : "Guest";
-  relay.ban(peer, clients.get(peer));
+  relay.ban(peer, clients.get(peer), pids.get(peer));
+  session.set(BANNED_PIDS_KEY, JSON.stringify(relay.pids()));
+  pids.delete(peer);
   host.kick(peer);
   relay.forget(peer);
   lastHeard.delete(peer);
@@ -1027,7 +1052,7 @@ async function attempt(next) {
   });
 
   try {
-    await mine.connect(code, { client: clientId() }, {
+    await mine.connect(code, { client: clientId(), pid: getPlayerId() }, {
       iceServers,
       timeoutMs: mode === "relay" ? RELAY_TIMEOUT_MS : undefined,
     });

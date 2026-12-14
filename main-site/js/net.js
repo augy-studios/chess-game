@@ -15,8 +15,9 @@ const PEERJS_URL = "https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.m
 const PEER_PREFIX = "uwuchess-";
 const CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
 export const CODE_LENGTH = 6;
-// 2: four-player games. A guest on an older build is told to reload.
-export const PROTOCOL_VERSION = 2;
+// 2: four-player games. 3: the join handshake carries a hidden player id.
+// A guest on an older build is told to reload.
+export const PROTOCOL_VERSION = 3;
 const CONNECT_TIMEOUT_MS = 15000;
 
 // Always passed explicitly: PeerJS's default config includes its own public
@@ -229,7 +230,7 @@ export class Host extends Connection {
     super();
     this.maxGuests = maxGuests;
     this.links = new Map(); // guest peer id -> open link
-    // (peerId, clientId) -> true for a guest the host removed: refused.
+    // (peerId, clientId, playerId) -> true for a guest the host removed: refused.
     this.refuse = null;
   }
 
@@ -244,7 +245,7 @@ export class Host extends Connection {
     this.peer.on("open", () => this.refreshStatus());
     this.peer.on("connection", (link) => {
       const client = link.metadata?.client;
-      if (this.refuse?.(link.peer, client)) {
+      if (this.refuse?.(link.peer, client, link.metadata?.pid)) {
         link.on("open", () => {
           link.send({ type: "kicked" });
           link.close({ flush: true });

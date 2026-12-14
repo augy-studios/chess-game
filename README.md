@@ -120,6 +120,8 @@ game ends. Names come from the host's own seat list, never from a message.
   in a four-player lobby, the seat list. The guest is told, its rejoin keys are
   cleared, and its peer id and client id are refused for the rest of the
   session. In a two-player game this ends the game, as a guest leaving does.
+- Kicks also use a hidden random per-browser id so a reload doesn't get round
+  them; the id isn't the leaderboard key and never leaves the game connection.
 - Shared `js/chat-core.js` is the same file in every uwu game.
 - Test: `node scripts/test-chat.mjs`.
 
