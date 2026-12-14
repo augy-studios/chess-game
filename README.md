@@ -65,9 +65,17 @@ before the relay.
 
 "Find a match" on the network setup screen pairs strangers who are searching
 at the same time, then plays over the usual peer-to-peer pairing (STUN, then
-the Cloudflare relay). The searcher picks 2, 3 or 4 players (3 and 4 are the
-four-player game; empty seats go to the computer) and only players who chose
-the same size are matched. Two-player matches are scored like any network game.
+the Cloudflare relay). The searcher picks "2 players" or "4-player game". Two
+players is the ranked game, matched only with other two-player searchers and
+scored like any network game. The four-player game is unranked, with its own
+queue (`variant: "4p"`, app `chess-4p`, so it never pairs with two-player
+searches), and fills as many seats with people as it can: it searches for 4
+players for about 40 seconds, then 3 for about 20, then 2 for about 20 (each
+step cancels the previous ticket first; the server's skill window widens with
+the older ticket's wait, so a fresh step starts narrow). Whenever a match forms
+the game is played with those people and the computer in the empty seats. If
+nobody is found at all, it plays a four-player game on this device against three
+computer players. Cancel works at any time.
 
 - `POST /api/match` (`main-site/api/match.js`, client `main-site/js/matchmaking.js`)
   polls a queue shared by every uwugames app, `uwugames_matchmaking`
@@ -81,7 +89,7 @@ the same size are matched. Two-player matches are scored like any network game.
   The window starts at plus or minus 0.1 and after 30 seconds anyone matches.
 - The longest-waiting player hosts, with their code and options (shown to the
   others on "Match found"). The host starts at once when the size is reached,
-  or after 30 seconds with at least two present; guests retry a host that has
+  or after 30 seconds with whoever is there (at least two for four players); guests retry a host that has
   not reached the broker for about 20 seconds.
 - Display names come from the leaderboard name in settings.
 - Run migrations 003 and 004 in the Supabase SQL editor (safe to run again).

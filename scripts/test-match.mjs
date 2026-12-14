@@ -46,6 +46,22 @@ expect("name cleaned", !poll1.p_name.includes("<") && !poll1.p_name.includes("\n
 expect("settings cleaned", JSON.stringify(poll1.p_settings) === '{"time":"5 min","ok":true}');
 expect("app", poll1.p_app === "chess");
 
+// Variants: the four-player game has its own queue.
+calls.length = 0;
+expect("variant 4p ok", (await poll({ size: 3, variant: "4p" })).status === 200);
+expect("variant 4p app", calls.find((c) => c.name === "uwugames_match_poll").body.p_app === "chess-4p");
+expect("app name shape", /^[a-z0-9-]{2,32}$/.test("chess-4p"));
+calls.length = 0;
+await post({ action: "cancel", client_key: KEY, ticket: "00000000-0000-4000-8000-000000000000", variant: "4p" });
+expect("cancel uses variant app", calls.find((c) => c.name === "uwugames_match_cancel")?.body.p_app === "chess-4p");
+for (const bad of ["3p", "", "4P", 4, {}, "__proto__", "constructor"]) {
+  const r = await poll({ variant: bad });
+  expect(`variant ${JSON.stringify(bad)} refused`, r.status === 400 && r.json?.error === "bad_variant");
+}
+calls.length = 0;
+await poll({ variant: undefined });
+expect("no variant is chess", calls.find((c) => c.name === "uwugames_match_poll").body.p_app === "chess");
+
 if (failures.length) {
   console.error("match FAILED:", failures.join(", "));
   process.exit(1);

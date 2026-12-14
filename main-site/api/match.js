@@ -1,10 +1,12 @@
 // POST /api/match
-//   { action: "poll", client_key, ticket?, size, code, name?, settings? }
+//   { action: "poll", client_key, ticket?, size, code, name?, settings?, variant? }
 //     -> { status: "waiting", ticket, size, waited_ms, searching }
 //      | { status: "matched", ticket, match_id, role: "host" | "guest", size,
 //          code, settings, players: [{ name, host }] }
 //      | { status: "expired" }          (search again without a ticket)
-//   { action: "cancel", client_key, ticket } -> { status: "cancelled" }
+//   { action: "cancel", client_key, ticket, variant? } -> { status: "cancelled" }
+//   variant: optional, "4p" queues under app "chess-4p" (the four-player game,
+//   which steps down from 4 to 3 to 2 humans); without it, app "chess".
 //
 // Online matches (js/matchmaking.js): one queue shared by every uwugames app,
 // in uwugames_matchmaking (migrations/*_uwugames_matchmaking.sql). A search
@@ -20,8 +22,11 @@ import { clientKey, endpoint, HttpError } from "./_lib/http.js";
 import { rpc } from "./_lib/supabase.js";
 import { skillFor } from "./_lib/skill.js";
 
-// This app's name in the shared queue, and the largest match it plays.
+// This app's name in the shared queue, and the largest match it plays. A
+// variant queues under its own app name (^[a-z0-9-]{2,32}$ in the database), so
+// four-player searches never pair with two-player ones.
 const APP = "chess";
+const VARIANT_APPS = { "4p": "chess-4p" };
 const MAX_SIZE = 4; // two players, or the four-player game (empty seats go to the computer)
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -31,6 +36,14 @@ function ticketId(value) {
   const id = typeof value === "string" ? value.trim().toLowerCase() : "";
   if (!UUID.test(id)) throw new HttpError(400, "bad_ticket");
   return id;
+}
+
+// The queue for an optional variant: missing is the plain game, anything
+// outside the allowlist is refused.
+function appFor(value) {
+  if (value === undefined || value === null) return APP;
+  if (typeof value !== "string" || !Object.hasOwn(VARIANT_APPS, value)) throw new HttpError(400, "bad_variant");
+  return VARIANT_APPS[value];
 }
 
 function matchSize(value) {
@@ -67,10 +80,11 @@ function cleanSettings(value) {
 
 export default endpoint("POST", async ({ body }) => {
   const key = clientKey(body.client_key);
+  const app = appFor(body.variant);
 
   if (body.action === "cancel") {
     const ticket = ticketId(body.ticket);
-    if (ticket) await rpc("uwugames_match_cancel", { p_app: APP, p_client_key: key, p_ticket: ticket });
+    if (ticket) await rpc("uwugames_match_cancel", { p_app: app, p_client_key: key, p_ticket: ticket });
     return { status: "cancelled" };
   }
   if (body.action !== undefined && body.action !== "poll") throw new HttpError(400, "bad_action");
@@ -91,7 +105,7 @@ export default endpoint("POST", async ({ body }) => {
   }
 
   return rpc("uwugames_match_poll", {
-    p_app: APP,
+    p_app: app,
     p_client_key: key,
     p_ticket: ticket,
     p_size: size,

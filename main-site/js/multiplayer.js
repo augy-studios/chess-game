@@ -84,6 +84,15 @@ const CLIENT = /^[0-9a-f]{32}$/;
 const MATCH_HOST_WAIT_MS = 30000;
 const MATCH_JOIN_RETRY_MS = 20000;
 const MATCH_RETRY_EVERY_MS = 2000;
+// The four-player game looks for as many people as it can: a size for a
+// while, then one fewer. Anyone still missing is played by the computer.
+const FOUR_STEPS = [
+  { size: 4, ms: 40000 },
+  { size: 3, ms: 20000 },
+  { size: 2, ms: 20000 },
+];
+const FOUR_SOLO_NOTE = "No players found: playing with 3 computer players.";
+const FOUR_SOLO_DELAY_MS = 1800;
 
 const $ = (id) => document.getElementById(id);
 
@@ -123,7 +132,9 @@ let searchStart = 0;
 let searchOptions = null;
 let match = null;
 let matchTimer = null;
-let matchSize = 2;
+let matchKind = "2"; // "2" (ranked two-player) or "4p" (four-player, steps down)
+let stepTimer = null;
+let stepSize = 2;
 
 const fourUp = () => plan?.players === 4;
 const netGameOn = () => game.current()?.mode === "network" || four.current()?.mode === "network";
@@ -363,6 +374,8 @@ function endMatch() {
 }
 
 function cancelSearch() {
+  clearTimeout(stepTimer);
+  stepTimer = null;
   if (!search) return;
   search.cancel();
   search = null;
@@ -377,14 +390,19 @@ function describeSettings(settings) {
 function renderSearchHead(searching = 0) {
   if (!search) return;
   $("matchHead").textContent = `Searching for players… ${formatWait(Date.now() - searchStart)}`;
-  if (searching !== null) {
+  if (searching === null) return;
+  if (matchKind === "4p") {
+    const more = stepSize - 1;
+    setNetStatus(`Looking for ${more} more ${more === 1 ? "player" : "players"}…`);
+  } else {
     setNetStatus(searching > 0 ? `${searching} other ${searching === 1 ? "player is" : "players are"} searching.` : "Nobody else is searching yet.");
   }
 }
 
 function startSearch() {
-  if (search) return;
-  const options = game.matchOptions(matchSize);
+  if (search || stepTimer) return;
+  const four4 = matchKind === "4p";
+  const options = game.matchOptions(four4 ? 4 : 2);
   if (!options) return;
   if (role === "host") stopHosting();
   else if (role === "guest") leaveGuest();
@@ -401,15 +419,25 @@ function startSearch() {
   $("seatList").classList.add("hidden");
   $("netStartBtn").classList.add("hidden");
   $("matchPlayers").innerHTML = "";
-  $("matchOptions").textContent = `${matchSize} players. ${describeSettings(options.settings)}`;
+  $("matchOptions").textContent = `${four4 ? "Four-player game" : "2 players"}. ${describeSettings(options.settings)}`;
   $("matchView").classList.remove("hidden");
+  setNetStatus(navigator.onLine === false ? "Online matches need a connection." : "Looking for other players.");
+  searchStep(options, four4 ? 0 : -1);
+}
 
+// One ticket at a size. A four-player search moves on to the next step (the
+// previous ticket cancelled first) when the step's time is up; after the last
+// one it plays the computer. A two-player search has no steps (step -1).
+function searchStep(options, step) {
+  const four4 = step >= 0;
+  stepSize = four4 ? FOUR_STEPS[step].size : 2;
   const mine = new MatchSearch({
     clientKey: apiClientKey(),
-    size: matchSize,
+    size: stepSize,
     code: generateCode(),
     name: getSettings().name ?? "",
     settings: options.settings,
+    variant: four4 ? "4p" : null,
   });
   search = mine;
   mine.addEventListener("status", ({ detail }) => {
@@ -418,18 +446,48 @@ function startSearch() {
   });
   mine.addEventListener("matched", ({ detail }) => {
     if (search !== mine) return;
+    clearTimeout(stepTimer);
+    stepTimer = null;
     search = null;
     onMatched(detail, options);
   });
   mine.addEventListener("error", ({ detail }) => {
     if (search !== mine) return;
+    clearTimeout(stepTimer);
+    stepTimer = null;
     search = null;
     $("matchHead").textContent = "";
     matchFailed(detail.message);
   });
-  renderSearchHead(null);
-  setNetStatus(navigator.onLine === false ? "Online matches need a connection." : "Looking for other players.");
+  renderSearchHead(four4 ? 0 : null);
+  if (four4) {
+    stepTimer = setTimeout(() => {
+      stepTimer = null;
+      if (search !== mine) return;
+      mine.cancel();
+      search = null;
+      if (step + 1 < FOUR_STEPS.length) searchStep(options, step + 1);
+      else playFourSolo(options);
+    }, FOUR_STEPS[step].ms);
+  }
   mine.start();
+}
+
+// Nobody found: this player and three computer seats, on this device.
+function playFourSolo(options) {
+  $("matchHead").textContent = "";
+  setNetStatus(FOUR_SOLO_NOTE);
+  stepTimer = setTimeout(() => {
+    stepTimer = null;
+    endMatch();
+    four.launch({
+      mode: "computer",
+      teams: Boolean(options.plan.teams),
+      level: options.plan.level,
+      colourChoice: options.plan.side,
+      time: options.plan.time,
+    });
+  }, FOUR_SOLO_DELAY_MS);
 }
 
 function onMatched(detail, options) {
@@ -439,7 +497,7 @@ function onMatched(detail, options) {
     .map((p) => `<li>${escapeHtml(p.name || "Player")}${p.host ? "<small>host</small>" : ""}</li>`)
     .join("");
   const shown = detail.role === "host" ? options.settings : detail.settings;
-  $("matchOptions").textContent = `${detail.size} players. ${describeSettings(shown)}`;
+  $("matchOptions").textContent = `${matchKind === "4p" ? "Four-player game" : `${detail.size} players`}. ${describeSettings(shown)}`;
   $("matchView").classList.remove("hidden");
 
   const online = { role: detail.role, size: detail.size };
@@ -1103,7 +1161,7 @@ function releaseWakeLock() {
 }
 
 function tick() {
-  if (search) {
+  if (search || stepTimer) {
     // The panel was closed some other way: stop looking.
     if ($("net").classList.contains("hidden")) {
       cancelSearch();
@@ -1160,18 +1218,19 @@ export function initMultiplayer({ joinCode } = {}) {
   });
 
   const renderMatchSize = () => {
-    document
-      .querySelectorAll("#matchPick [data-size]")
-      .forEach((el) => el.setAttribute("aria-checked", String(Number(el.dataset.size) === matchSize)));
+    $("matchPick")
+      .querySelectorAll("[data-size]")
+      .forEach((el) => el.setAttribute("aria-checked", String(el.dataset.size === matchKind)));
   };
-  const savedSize = Number(store.get(MATCH_SIZE_KEY));
-  if ([2, 3, 4].includes(savedSize)) matchSize = savedSize;
+  // Earlier builds saved 2, 3 or 4 players: 3 and 4 were the four-player game.
+  const savedKind = store.get(MATCH_SIZE_KEY);
+  if (savedKind === "4p" || savedKind === "3" || savedKind === "4") matchKind = "4p";
   renderMatchSize();
   $("matchPick").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-size]");
     if (!btn) return;
-    matchSize = Number(btn.dataset.size);
-    store.set(MATCH_SIZE_KEY, String(matchSize));
+    matchKind = btn.dataset.size === "4p" ? "4p" : "2";
+    store.set(MATCH_SIZE_KEY, matchKind);
     renderMatchSize();
   });
   $("matchBtn").addEventListener("click", startSearch);

@@ -10,7 +10,8 @@
 // their code and their options; everyone else joins that code.
 //
 // Usage:
-//   const search = new MatchSearch({ clientKey, size, code, name, settings });
+//   const search = new MatchSearch({ clientKey, size, code, name, settings, variant });
+//   (variant "4p" searches the four-player queue, apart from two-player ones.)
 //   search.addEventListener("status", ({ detail }) => ...);  // searching
 //   search.addEventListener("matched", ({ detail }) => ...); // { role, code, size, players, settings, matchId }
 //   search.addEventListener("error", ({ detail }) => ...);   // { message }
@@ -28,8 +29,9 @@ const MAX_FAILURES = 4;
 export const MATCH_UNAVAILABLE = "Online matches are not available right now. Hosting with a code still works.";
 
 export class MatchSearch extends EventTarget {
-  constructor({ clientKey, size = 2, code, name = "", settings = {}, endpoint = MATCH_ENDPOINT }) {
+  constructor({ clientKey, size = 2, code, name = "", settings = {}, variant = null, endpoint = MATCH_ENDPOINT }) {
     super();
+    this.variant = variant;
     this.clientKey = clientKey;
     this.size = size;
     this.code = code;
@@ -64,7 +66,7 @@ export class MatchSearch extends EventTarget {
     fetch(this.endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "cancel", client_key: this.clientKey, ticket }),
+      body: JSON.stringify({ action: "cancel", client_key: this.clientKey, ticket, ...(this.variant ? { variant: this.variant } : {}) }),
       keepalive: true,
     }).catch(() => {});
   }
@@ -96,6 +98,7 @@ export class MatchSearch extends EventTarget {
           code: this.code,
           name: this.name,
           settings: this.settings,
+          ...(this.variant ? { variant: this.variant } : {}),
         }),
         signal: controller.signal,
       });

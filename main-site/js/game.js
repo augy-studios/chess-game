@@ -237,7 +237,7 @@ function onStartFour() {
 }
 
 // What this device would host with for an online match of `size` players
-// (2, or 3 and 4 for the four-player game), and a few short strings that
+// (2, or 4 for the four-player game), and a few short strings that
 // show it to the others. Null if the time limit is not a valid one.
 export function matchOptions(size) {
   const time = timeFromSetup();
