@@ -229,6 +229,8 @@ export class Host extends Connection {
     super();
     this.maxGuests = maxGuests;
     this.links = new Map(); // guest peer id -> open link
+    // (peerId, clientId) -> true for a guest the host removed: refused.
+    this.refuse = null;
   }
 
   async start(code) {
@@ -242,6 +244,13 @@ export class Host extends Connection {
     this.peer.on("open", () => this.refreshStatus());
     this.peer.on("connection", (link) => {
       const client = link.metadata?.client;
+      if (this.refuse?.(link.peer, client)) {
+        link.on("open", () => {
+          link.send({ type: "kicked" });
+          link.close({ flush: true });
+        });
+        return;
+      }
       if (this.maxGuests === 1) {
         // The newcomer replaces the incumbent.
         for (const old of [...this.links.values()]) this.drop(old);
@@ -296,6 +305,20 @@ export class Host extends Connection {
   dropPeer(id) {
     const link = this.links.get(id);
     if (link) this.drop(link);
+    this.refreshStatus();
+  }
+
+  // Removing a guest on purpose: told, then closed with a flush so it arrives.
+  kick(id) {
+    const link = this.links.get(id);
+    if (!link) return;
+    this.links.delete(id);
+    try {
+      link.send({ type: "kicked" });
+    } catch {
+      // Already closing.
+    }
+    link.close({ flush: true });
     this.refreshStatus();
   }
 

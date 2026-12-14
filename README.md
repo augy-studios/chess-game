@@ -96,6 +96,27 @@ computer players. Cancel works at any time.
 - Add a Vercel Firewall rule by hand: `/api/match`, keyed by IP, 120 requests
   per 60 seconds, Deny.
 
+## Live chat
+
+Network games and online matches have a chat button (speech bubble, bottom
+right) while connected, in the lobby and during play. Text up to 140
+characters and one-tap reactions. It is peer to peer only: a guest sends to
+the host over the game's own connection, the host cleans the text with the
+GFTV word filter (links become `[link]`), allows at most 3 messages per 5
+seconds per player (the sender sees "Slow down a little."), and relays it to
+everyone. Nothing is sent to or stored on a server, and it is gone when the
+game ends. Names come from the host's own seat list, never from a message.
+
+- Mute: per player in the chat panel, on this device only.
+- Chat off: in Settings, or "Turn chat off" in the panel. No button, nothing
+  sent, incoming chat dropped (a host with chat off still relays for others).
+- Remove: the host can remove a guest (confirm first) from the chat panel or,
+  in a four-player lobby, the seat list. The guest is told, its rejoin keys are
+  cleared, and its peer id and client id are refused for the rest of the
+  session. In a two-player game this ends the game, as a guest leaving does.
+- Shared `js/chat-core.js` is the same file in every uwu game.
+- Test: `node scripts/test-chat.mjs`.
+
 ## The relay: cost and emergency stop
 
 Cloudflare bills relayed data sent to clients: the first 1,000 GB a month is

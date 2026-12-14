@@ -18,6 +18,11 @@
 //   { type: "takeback-cancel" }       guest to host, withdrawing that
 //   { type: "takeback-answer", yes }  guest to host, on the host's request
 //   { type: "ping" }                  guest to host, the guest's heartbeat
+//   { type: "chat", text }            guest to host, a chat message; the host
+//                                     cleans, rate limits and relays it
+//   { type: "chat", from, name, text, mine }  host to guests, a relayed one
+//   { type: "chatSlow" }              host to the one sender, over the limit
+//   { type: "kicked" }                host to a guest it removed
 //   { type: "lobby", seats, you, teams }  host to guest, four players, before
 //                                     the game: "host", "guest" or "open" per
 //                                     colour, and which is theirs
@@ -57,6 +62,7 @@ import { copyText, escapeHtml, hydrateIcons, store } from "./ui.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { clientKey as apiClientKey } from "./api.js";
 import { getSettings } from "./settings.js";
+import { makeHostRelay, readChat, initChat, showChat, showSlow, chatSystem, chatActive, resetChat, chatHasContent, forgetChatPerson } from "./chat.js";
 
 const HOST_CODE_KEY = "uwuchess.hostCode";
 const LAST_CODE_KEY = "uwuchess.lastCode";
@@ -135,6 +141,9 @@ let matchTimer = null;
 let matchKind = "2"; // "2" (ranked two-player) or "4p" (four-player, steps down)
 let stepTimer = null;
 let stepSize = 2;
+
+// host: the chat relay for this session, and who was removed from it.
+const relay = makeHostRelay();
 
 const fourUp = () => plan?.players === 4;
 const netGameOn = () => game.current()?.mode === "network" || four.current()?.mode === "network";
@@ -255,6 +264,7 @@ async function startHosting(next, { fixedCode = null, online = null } = {}) {
 
   const mine = new Host({ maxGuests: fourUp() ? 3 : 1 });
   host = mine;
+  mine.refuse = (peer, client) => relay.isBanned(peer, client);
   mine.addEventListener("status", ({ detail }) => {
     if (host !== mine) return;
     if (detail.taken && !retriedTaken && !match) {
@@ -325,6 +335,8 @@ function restartWithFreshCode() {
 
 function stopHosting() {
   clearTimeout(matchTimer);
+  relay.reset();
+  resetChat();
   host?.close();
   host = null;
   role = null;
@@ -553,7 +565,7 @@ function renderLobby() {
       else if (kind === "guest") text = role === "host" && !peerOf(c) ? "A player, reconnecting" : "A player";
       else text = "Empty: the computer plays";
       const partner = view.teams && you >= 0 && c === (you ^ 2) ? ", your partner" : "";
-      return `<li class="seat4" data-colour="${c}"${kind === "open" ? ' data-out="true"' : ""}><span class="seat-dot" aria-hidden="true"></span><span class="seat-text"><b>${COLOUR_NAMES[c]}</b><small>${text}${partner}</small></span></li>`;
+      return `<li class="seat4" data-colour="${c}"${kind === "open" ? ' data-out="true"' : ""}><span class="seat-dot" aria-hidden="true"></span><span class="seat-text"><b>${COLOUR_NAMES[c]}</b><small>${text}${partner}</small></span>${role === "host" && kind === "guest" && peerOf(c) ? `<button class="btn btn-quiet chat-mini" type="button" data-kick="c${c}" aria-label="Remove ${COLOUR_NAMES[c]}">Remove</button>` : ""}</li>`;
     })
     .join("");
   if (role === "host") {
@@ -629,6 +641,10 @@ function onHostMessage(message, from) {
     host.send({ type: "old", v: PROTOCOL_VERSION }, from);
     return;
   }
+  if (message.type === "chat") {
+    hostChat(from, message.text);
+    return;
+  }
   if (fourUp()) onHostMessage4(message, from);
   else onHostMessage2(message, from);
 }
@@ -671,6 +687,7 @@ function onHostMessage2(message, from) {
       store.remove(HOST_CODE_KEY);
       game.endGame();
       endMatch();
+      resetChat();
       startHosting({ ...plan, seed: null });
       setNetStatus("Your opponent left. Share the new code to play again.");
       return;
@@ -729,6 +746,117 @@ function onHostMessage4(message, from) {
     default:
       return;
   }
+}
+
+/* ---- chat ---- */
+
+// Who a sender is, from the host's own records, never from the message.
+function chatSender(id) {
+  if (id === "host") {
+    const mine = fourUp() ? seats?.indexOf("host") ?? -1 : -1;
+    return { key: "host", name: mine >= 0 ? COLOUR_NAMES[mine] : getSettings().name || "Host" };
+  }
+  if (fourUp()) {
+    const colour = seatOf(clients.get(id));
+    return colour < 0 ? null : { key: `c${colour}`, name: COLOUR_NAMES[colour] };
+  }
+  return { key: "guest", name: "Guest" };
+}
+
+// The host's rule for every message, its own included. The host relays even
+// with its own chat switched off.
+function hostChat(id, raw) {
+  if (role !== "host" || !host) return;
+  const who = chatSender(id);
+  if (!who) return;
+  const verdict = relay.accept(id, raw);
+  if (verdict.action === "drop") return;
+  if (verdict.action === "slow") {
+    if (id === "host") showSlow();
+    else host.send({ type: "chatSlow" }, id);
+    return;
+  }
+  for (const peer of host.links.keys()) {
+    if (fourUp() && seatOf(clients.get(peer)) < 0) continue;
+    host.send({ type: "chat", from: who.key, name: who.name, text: verdict.text, mine: peer === id }, peer);
+  }
+  showChat({ from: who.key, name: who.name, text: verdict.text, mine: id === "host" });
+}
+
+function chatRoster() {
+  if (role !== "host" || !host) return [];
+  if (fourUp()) {
+    return [0, 1, 2, 3].filter((c) => typeof seats?.[c] === "object").map((c) => ({ id: `c${c}`, name: COLOUR_NAMES[c], kick: true }));
+  }
+  return host.links.size ? [{ id: "guest", name: "Guest", kick: true }] : [];
+}
+
+// Host only: remove a guest and refuse it, by peer id and client id, for the
+// rest of the session.
+function kickGuest(key) {
+  if (role !== "host" || !host) return;
+  const colour = fourUp() ? Number(String(key).slice(1)) : -1;
+  const peer = fourUp() ? peerOf(colour) : [...host.links.keys()][0];
+  if (!peer) return;
+  const name = fourUp() ? COLOUR_NAMES[colour] : "Guest";
+  relay.ban(peer, clients.get(peer));
+  host.kick(peer);
+  relay.forget(peer);
+  lastHeard.delete(peer);
+  forgetChatPerson(key);
+  if (fourUp()) {
+    const g = four.current();
+    if (g && g.mode === "network" && g.netGame) {
+      seats[colour] = "cpu";
+      four.seatToComputer(colour);
+    } else {
+      seats[colour] = "open";
+    }
+    clients.delete(peer);
+    chatSystem(`${name} was removed`);
+    renderLobby();
+    broadcast();
+    four.refresh();
+    game.refresh();
+    renderBar();
+    return;
+  }
+  // Two players: the game ends, as when a guest leaves.
+  clients.delete(peer);
+  store.remove(HOST_CODE_KEY);
+  game.endGame();
+  endMatch();
+  resetChat();
+  startHosting({ ...plan, seed: null });
+  setNetStatus("You removed your opponent. Share the new code to play again.");
+}
+
+// Guest: the host removed this device.
+function onKicked() {
+  if (role !== "guest") return;
+  attemptId++;
+  clearTimeout(prefetchTimer);
+  prefetch = null;
+  fetchingRelay = false;
+  const old = guest;
+  guest = null;
+  old?.close();
+  role = null;
+  lobby = null;
+  store.remove(LAST_CODE_KEY);
+  session.remove(RELAY_KEY);
+  endMatch();
+  releaseWakeLock();
+  resetChat();
+  game.endGame();
+  game.showPanel("net");
+  $("hostView").classList.add("hidden");
+  $("newCodeBtn").classList.add("hidden");
+  $("netRetryBtn").classList.add("hidden");
+  $("matchAgainBtn").classList.add("hidden");
+  renderLobby();
+  renderBar();
+  setNetStatus("The host removed you from the game.", true);
 }
 
 /* ---- joining ---- */
@@ -1038,6 +1166,17 @@ function onGuestMessage(message) {
         setNetStatus(`Connected, as ${COLOUR_NAMES[message.you]}. Waiting for the host to start.`);
       }
       return;
+    case "chat": {
+      const m = readChat(message);
+      if (m) showChat(m);
+      return;
+    }
+    case "chatSlow":
+      showSlow();
+      return;
+    case "kicked":
+      onKicked();
+      return;
     case "full":
       setNetStatus(message.started === true ? "That game has already started." : "That game is full.", true);
       return;
@@ -1051,6 +1190,7 @@ function onGuestMessage(message) {
 
 function leaveGuest() {
   endMatch();
+  resetChat();
   attemptId++;
   clearTimeout(prefetchTimer);
   prefetch = null;
@@ -1182,6 +1322,8 @@ function tick() {
     }
   }
   if (role === "guest" || (role === "host" && four.current())) renderBar();
+  chatActive((role === "host" && host?.links.size > 0) || (role === "guest" && guest?.status === "connected"));
+  if (!role && chatHasContent()) resetChat();
 }
 
 export function initMultiplayer({ joinCode } = {}) {
@@ -1207,6 +1349,19 @@ export function initMultiplayer({ joinCode } = {}) {
   });
   $("netRetryBtn").addEventListener("click", () => {
     if (role === "guest" || code) join(code);
+  });
+  initChat({
+    send(text) {
+      if (role === "host") hostChat("host", text);
+      else if (role === "guest") guest?.send({ type: "chat", text });
+    },
+    roster: chatRoster,
+    kick: kickGuest,
+    connected: () => (role === "host" && host?.links.size > 0) || (role === "guest" && guest?.status === "connected"),
+  });
+  $("seatList").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-kick]");
+    if (btn && confirm(`Remove ${COLOUR_NAMES[Number(btn.dataset.kick.slice(1))]}?`)) kickGuest(btn.dataset.kick);
   });
   $("netCancelBtn").addEventListener("click", () => {
     cancelSearch();

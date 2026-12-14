@@ -376,6 +376,28 @@
         </div>
     </div>
 
+    <!-- Live chat: only while connected in a network game or online match. -->
+    <button id="chatBtn" class="chat-btn hidden" type="button" aria-label="Chat" aria-haspopup="dialog" aria-expanded="false" aria-controls="chatPanel">
+        <span data-icon="chat"></span><span id="chatBadge" class="chat-badge hidden" aria-hidden="true"></span>
+    </button>
+    <section id="chatPanel" class="chat-panel glass hidden" role="dialog" aria-label="Chat">
+        <div class="chat-head">
+            <b>Chat</b>
+            <button id="chatOffLink" class="chat-link" type="button">Turn chat off</button>
+            <button id="chatClose" class="icon-btn small" type="button" aria-label="Close chat"><span data-icon="close"></span></button>
+        </div>
+        <ul id="chatPeople" class="chat-people hidden" aria-label="Players"></ul>
+        <ul id="chatList" class="chat-list" role="log" aria-live="polite" aria-label="Messages"></ul>
+        <p id="chatSlow" class="chat-slow hidden" role="status">Slow down a little.</p>
+        <div id="chatQuick" class="chat-quick"></div>
+        <form id="chatForm" class="chat-form" autocomplete="off">
+            <label for="chatInput" class="visually-hidden">Message</label>
+            <input id="chatInput" class="field" type="text" maxlength="140" placeholder="Say something" enterkeyhint="send" autocomplete="off">
+            <span id="chatCount" class="chat-count" aria-hidden="true"></span>
+            <button class="btn btn-primary" type="submit">Send</button>
+        </form>
+    </section>
+
     <!-- Settings modal -->
     <div class="modal-backdrop hidden" id="settingsModal">
         <div class="modal glass" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
@@ -405,6 +427,12 @@
             <p id="autoNote" class="mode-note">Save a name first to add games automatically.</p>
             <button class="setting-toggle" type="button" role="switch" aria-checked="true" data-setting="auto_replay">
                 <span>Play the replay when a game ends</span>
+                <span class="switch-state"></span><span class="switch" aria-hidden="true"></span>
+            </button>
+
+            <p class="modal-section-label">Chat</p>
+            <button id="chatSetting" class="setting-toggle" type="button" role="switch" aria-checked="true">
+                <span>Live chat in network games and online matches</span>
                 <span class="switch-state"></span><span class="switch" aria-hidden="true"></span>
             </button>
 
