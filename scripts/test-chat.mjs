@@ -83,6 +83,102 @@ expect("pid ban: capped at 50", r3.pids().length === 50);
 r3.reset();
 expect("pid ban: cleared with the session", !r3.isBanned("new", "new", pid) && r3.pids().length === 0);
 
+// The hidden id rides the hello, not the connect metadata; the Host seats
+// nobody before the hello passes the ban check. Fake PeerJS, fake clock.
+{
+  const { readFileSync } = await import("node:fs");
+  const mp = readFileSync(new URL("../main-site/js/multiplayer.js", import.meta.url), "utf8");
+  const netSrc = readFileSync(new URL("../main-site/js/net.js", import.meta.url), "utf8");
+  expect("meta: no pid in connect metadata", !/metadata\??\.pid/.test(mp + netSrc) && !/client: clientId\(\), pid/.test(mp));
+  expect("meta: guest sends pid in its hello", /hello: \{ pid: getPlayerId\(\) \}/.test(mp) && /\.\.\.this\.helloExtra, type: "hello"/.test(netSrc));
+
+  const handlers = {};
+  class FakeLink {
+    constructor(peer, metadata) {
+      this.peer = peer;
+      this.metadata = metadata;
+      this.h = {};
+      this.sent = [];
+      this.closed = false;
+    }
+    on(e, f) { this.h[e] = f; }
+    send(m) { this.sent.push(m); }
+    close() { if (!this.closed) { this.closed = true; this.h.close?.(); } }
+  }
+  class FakePeer {
+    constructor() { FakePeer.last = this; this.h = {}; }
+    on(e, f) { this.h[e] = f; }
+    once(e, f) { this.h[e] = f; }
+    destroy() {}
+  }
+  globalThis.window = { Peer: FakePeer };
+  const clock = { t: 0, q: [] };
+  const realSet = globalThis.setTimeout, realClear = globalThis.clearTimeout;
+  globalThis.setTimeout = (f, ms) => { const e = { f, at: clock.t + ms }; clock.q.push(e); return e; };
+  globalThis.clearTimeout = (e) => { clock.q = clock.q.filter((x) => x !== e); };
+  const advance = (ms) => {
+    clock.t += ms;
+    for (const e of clock.q.filter((x) => x.at <= clock.t)) { clock.q = clock.q.filter((x) => x !== e); e.f(); }
+  };
+  const net = await import("../main-site/js/net.js");
+  const pidB = "11111111-2222-3333-4444-555555555555";
+  const hello = (extra) => ({ type: "hello", v: net.PROTOCOL_VERSION, ...extra });
+  const dial = (h, peer, client) => {
+    const l = new FakeLink(peer, { client });
+    FakePeer.last.h.connection(l);
+    l.h.open();
+    return l;
+  };
+
+  for (const guests of [1, 3]) {
+    const tag = guests === 1 ? "two-player" : "four-player";
+    const h = new net.Host({ maxGuests: guests });
+    await h.start("ABCDEF");
+    const relayBan = makeHostRelay();
+    relayBan.ban("old-peer", "old-client", pidB);
+    h.refuse = (p, c, id) => relayBan.isBanned(p, c, id);
+    const joins = [], msgs = [];
+    h.addEventListener("join", (e) => joins.push(e.detail));
+    h.addEventListener("message", (e) => msgs.push(e.detail));
+
+    const good = dial(h, "good", "cgood");
+    expect(`${tag}: open link alone is not seated`, h.links.size === 0 && joins.length === 0);
+    good.h.data({ type: "move", text: "e2e4" });
+    expect(`${tag}: pre-hello traffic ignored`, msgs.length === 0);
+    good.h.data(hello({ pid: "99999999-2222-3333-4444-555555555555" }));
+    expect(`${tag}: good hello seats it`, h.links.get("good") === good && joins.length === 1 && joins[0].pid === "99999999-2222-3333-4444-555555555555" && msgs.length === 1);
+    expect(`${tag}: pid not in metadata`, !("pid" in joins[0].metadata));
+
+    const bad = dial(h, "new-peer", "new-client");
+    bad.h.data(hello({ pid: pidB }));
+    expect(`${tag}: banned pid in hello refused with kicked`, bad.sent[0]?.type === "kicked" && bad.closed && !h.links.has("new-peer"));
+    expect(`${tag}: refused guest displaced nobody`, h.links.get("good") === good && !good.closed && joins.length === 1);
+
+    const noPid = dial(h, "p3", "c3");
+    noPid.h.data(hello({}));
+    if (guests === 1) expect("two-player: unbanned newcomer replaces incumbent only after hello", good.closed && h.links.get("p3") === noPid);
+    else expect("four-player: unbanned newcomer seated after hello", h.links.get("p3") === noPid && !good.closed);
+
+    const old = dial(h, "oldv", "co");
+    old.h.data({ type: "hello", v: 1 });
+    expect(`${tag}: old version told, not seated`, old.sent[0]?.type === "old" && !h.links.has("oldv"));
+
+    const silent = dial(h, "silent", "cs");
+    const quick = dial(h, "quick", "cq");
+    advance(net.HELLO_WAIT_MS - 1);
+    expect(`${tag}: pending link survives to 10 s`, !silent.closed);
+    advance(1);
+    expect(`${tag}: link with no hello dropped at 10 s`, silent.closed && quick.closed && !h.links.has("silent"));
+
+    const stopper = dial(h, "stopper", "cst");
+    h.close();
+    expect(`${tag}: pending links cleared on close`, stopper.closed && h.pending.size === 0 && clock.q.length === 0);
+  }
+  globalThis.setTimeout = realSet;
+  globalThis.clearTimeout = realClear;
+  delete globalThis.window;
+}
+
 if (failures.length) {
   console.error("FAIL:\n  " + failures.join("\n  "));
   process.exit(1);

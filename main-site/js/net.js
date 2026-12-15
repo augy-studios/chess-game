@@ -11,13 +11,18 @@
 // PeerJS is loaded only when somebody hosts or joins, and is never cached by
 // the service worker. Everything else in the app works without it.
 
+import { validPlayerId } from "./player-id.js";
+
 const PEERJS_URL = "https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js";
 const PEER_PREFIX = "uwuchess-";
 const CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
 export const CODE_LENGTH = 6;
 // 2: four-player games. 3: the join handshake carries a hidden player id.
+// 4: that id travels only in the hello, never in the connect metadata.
 // A guest on an older build is told to reload.
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
+// A guest's link must say hello within this long, or it is dropped.
+export const HELLO_WAIT_MS = 10000;
 const CONNECT_TIMEOUT_MS = 15000;
 
 // Always passed explicitly: PeerJS's default config includes its own public
@@ -193,10 +198,14 @@ class Connection extends EventTarget {
     });
     link.on("data", (message) => {
       if (!message || typeof message !== "object" || typeof message.type !== "string") return;
-      this.dispatchEvent(new CustomEvent("message", { detail: { message, from: link.peer } }));
+      this.onLinkData(link, message);
     });
     link.on("close", finish);
     link.on("error", finish);
+  }
+
+  onLinkData(link, message) {
+    this.dispatchEvent(new CustomEvent("message", { detail: { message, from: link.peer } }));
   }
 
   // The broker socket can drop while channels stay up. Re-register under the
@@ -232,6 +241,9 @@ export class Host extends Connection {
     this.links = new Map(); // guest peer id -> open link
     // (peerId, clientId, playerId) -> true for a guest the host removed: refused.
     this.refuse = null;
+    // Links that have opened and not yet said hello: link -> timer. Nothing
+    // is seated, listed or displaced for one until its hello passes `refuse`.
+    this.pending = new Map();
   }
 
   async start(code) {
@@ -243,30 +255,7 @@ export class Host extends Connection {
     this.watchBroker();
 
     this.peer.on("open", () => this.refreshStatus());
-    this.peer.on("connection", (link) => {
-      const client = link.metadata?.client;
-      if (this.refuse?.(link.peer, client, link.metadata?.pid)) {
-        link.on("open", () => {
-          link.send({ type: "kicked" });
-          link.close({ flush: true });
-        });
-        return;
-      }
-      if (this.maxGuests === 1) {
-        // The newcomer replaces the incumbent.
-        for (const old of [...this.links.values()]) this.drop(old);
-      } else if (client && [...this.links.values()].some((old) => old.metadata?.client === client)) {
-        // The same browser coming back: its old link is dead or dying.
-        for (const old of [...this.links.values()]) if (old.metadata?.client === client) this.drop(old);
-      } else if (this.links.size >= this.maxGuests) {
-        link.on("open", () => {
-          link.send({ type: "full" });
-          link.close({ flush: true });
-        });
-        return;
-      }
-      this.bindLink(link);
-    });
+    this.peer.on("connection", (link) => this.bindLink(link));
     this.peer.on("error", (error) => {
       if (error?.type === "unavailable-id") {
         this.setStatus("error", { message: describePeerError(error), taken: true });
@@ -278,13 +267,60 @@ export class Host extends Connection {
     });
   }
 
+  // Open, but not seated: waits for the hello, and is dropped without one.
   onLinkOpen(link) {
+    const timer = setTimeout(() => {
+      this.pending.delete(link);
+      link.close();
+    }, HELLO_WAIT_MS);
+    this.pending.set(link, timer);
+  }
+
+  onLinkData(link, message) {
+    if (this.pending.has(link)) {
+      if (message.type === "hello") this.admit(link, message);
+      return;
+    }
+    if (this.links.get(link.peer) === link) super.onLinkData(link, message);
+  }
+
+  clearPending(link) {
+    clearTimeout(this.pending.get(link));
+    this.pending.delete(link);
+  }
+
+  // The first hello of a link: refused, or let in.
+  admit(link, message) {
+    this.clearPending(link);
+    const client = link.metadata?.client;
+    const pid = validPlayerId(message.pid);
+    const turnAway = (type, extra) => {
+      try {
+        link.send({ type, ...extra });
+      } catch {
+        // Already closing.
+      }
+      link.close({ flush: true });
+    };
+    if (this.refuse?.(link.peer, client, pid)) return turnAway("kicked");
+    if (message.v !== PROTOCOL_VERSION) return turnAway("old", { v: PROTOCOL_VERSION });
+    if (this.maxGuests === 1) {
+      // The newcomer replaces the incumbent.
+      for (const old of [...this.links.values()]) this.drop(old);
+    } else if (client && [...this.links.values()].some((old) => old.metadata?.client === client)) {
+      // The same browser coming back: its old link is dead or dying.
+      for (const old of [...this.links.values()]) if (old.metadata?.client === client) this.drop(old);
+    } else if (this.links.size >= this.maxGuests) {
+      return turnAway("full");
+    }
     this.links.set(link.peer, link);
-    this.dispatchEvent(new CustomEvent("join", { detail: { id: link.peer, metadata: link.metadata } }));
+    this.dispatchEvent(new CustomEvent("join", { detail: { id: link.peer, metadata: link.metadata, pid } }));
     this.refreshStatus();
+    super.onLinkData(link, message);
   }
 
   onLinkClosed(link) {
+    this.clearPending(link);
     // Links this end dropped, and links that never opened, are not in the map.
     if (this.links.get(link.peer) !== link) return;
     this.links.delete(link.peer);
@@ -341,6 +377,10 @@ export class Host extends Connection {
   }
 
   close() {
+    for (const link of [...this.pending.keys()]) {
+      this.clearPending(link);
+      link.close();
+    }
     for (const link of [...this.links.values()]) this.drop(link);
     this.destroyPeer();
     this.setStatus("idle");
@@ -354,11 +394,15 @@ export class Guest extends Connection {
     super();
     this.link = null;
     this.timer = null;
+    this.helloExtra = {};
   }
 
   // `iceServers` left out means STUN only; the relay attempt passes the list
   // from getRelayIceServers() and a longer timeout.
-  async connect(code, metadata, { iceServers, timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
+  // `hello` is extra fields for the first message on the link: what must not
+  // pass through the signalling server goes there, not in `metadata`.
+  async connect(code, metadata, { iceServers, timeoutMs = CONNECT_TIMEOUT_MS, hello } = {}) {
+    this.helloExtra = hello || {};
     const Peer = await loadPeerJs();
     this.setStatus("connecting");
 
@@ -388,7 +432,7 @@ export class Guest extends Connection {
     if (link !== this.link) return;
     clearTimeout(this.timer);
     this.setStatus("connected");
-    this.send({ type: "hello", v: PROTOCOL_VERSION });
+    this.send({ ...this.helloExtra, type: "hello", v: PROTOCOL_VERSION });
   }
 
   onLinkClosed(link, everOpened) {

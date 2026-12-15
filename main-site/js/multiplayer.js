@@ -62,7 +62,7 @@ import { copyText, escapeHtml, hydrateIcons, store } from "./ui.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { clientKey as apiClientKey } from "./api.js";
 import { getSettings } from "./settings.js";
-import { getPlayerId, validPlayerId } from "./player-id.js";
+import { getPlayerId } from "./player-id.js";
 import { ONLINE_KEY, packOnline, unpackOnline } from "./resume.js";
 import { makeHostRelay, readChat, initChat, showChat, showSlow, chatSystem, chatActive, resetChat, chatHasContent, forgetChatPerson } from "./chat.js";
 
@@ -316,8 +316,8 @@ async function startHosting(next, { fixedCode = null, online = null, resumed = f
     if (host !== mine) return;
     const client = detail.metadata?.client;
     clients.set(detail.id, typeof client === "string" && CLIENT.test(client) ? client : detail.id);
-    const pid = validPlayerId(detail.metadata?.pid);
-    if (pid) pids.set(detail.id, pid);
+    // From the hello, checked by the Host before it let the guest in.
+    if (detail.pid) pids.set(detail.id, detail.pid);
     lastHeard.set(detail.id, Date.now());
   });
   mine.addEventListener("message", ({ detail }) => {
@@ -1052,7 +1052,8 @@ async function attempt(next) {
   });
 
   try {
-    await mine.connect(code, { client: clientId(), pid: getPlayerId() }, {
+    await mine.connect(code, { client: clientId() }, {
+      hello: { pid: getPlayerId() },
       iceServers,
       timeoutMs: mode === "relay" ? RELAY_TIMEOUT_MS : undefined,
     });
