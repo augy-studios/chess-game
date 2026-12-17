@@ -50,6 +50,9 @@ import {
   CODE_LENGTH,
   PROTOCOL_VERSION,
   RELAY_TIMEOUT_MS,
+  SEAT_KEY,
+  packSeat,
+  unpackSeat,
 } from "./net.js";
 import * as game from "./game.js";
 import * as four from "./game4.js";
@@ -86,6 +89,12 @@ const HOST_SILENCE_MS = 8000;
 // Time, not missed snapshots: at 20 a second a few missed ones is an
 // ordinary wifi stall, and a background host tab only ticks once a second.
 const GUEST_STALE_MS = 2000;
+// Guest: how long to keep rejoining a host that went away mid-game, the wait
+// before each try (the last repeats), and how long a silent host is believed.
+const REJOIN_MS = 120000;
+const REJOIN_DELAYS_MS = [1500, 3000, 5000];
+const HOST_STALE_MS = 6000;
+const HOST_LEFT_TEXT = "The host left the game.";
 const MOVE_TEXT = /^(?:[a-h][1-8][a-h][1-8][qrbn]?|O-O|O-O-O)$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CLIENT = /^[0-9a-f]{32}$/;
@@ -121,6 +130,14 @@ let retriedTaken = false;
 let lastState = 0;
 let reconnects = 0;
 let wakeLock = null;
+// guest: while the host is gone mid-game, the time to stop trying, the next
+// delay and its timer (rejoinUntil is 0 when not rejoining); when this link
+// came up; and whether the host said the game is full (no more automatic tries).
+let rejoinUntil = 0;
+let rejoinStep = 0;
+let rejoinTimer = null;
+let connectedSince = 0;
+let seatFull = false;
 // guest: which attempt is running, and the relay bookkeeping around it.
 let mode = "direct"; // "direct" | "relay"
 let attemptId = 0;
@@ -239,6 +256,7 @@ async function startHosting(next, { fixedCode = null, online = null, resumed = f
     // An ordinary party: no match to reopen after a reload.
     resuming = null;
     clearOnline();
+    session.remove(SEAT_KEY);
   }
   closeAll();
   clearTimeout(matchTimer);
@@ -262,7 +280,7 @@ async function startHosting(next, { fixedCode = null, online = null, resumed = f
   }
   $("netTitle").textContent = match ? "Online match" : "Network game";
   $("reopenNote").classList.toggle("hidden", !resumed);
-  if (resumed) $("reopenNote").textContent = `Reopened your online match: players can rejoin with code ${code}.`;
+  if (resumed) $("reopenNote").textContent = `Reopened your game: players can rejoin with code ${code}.`;
   $("matchAgainBtn").classList.add("hidden");
   if (!match) $("matchView").classList.add("hidden");
 
@@ -285,7 +303,8 @@ async function startHosting(next, { fixedCode = null, online = null, resumed = f
   renderLobby();
   setNetStatus(navigator.onLine === false ? "Network games need a connection to pair." : "Setting up the code.");
 
-  const mine = new Host({ maxGuests: fourUp() ? 3 : 1 });
+  const seat = resumed && !fourUp() ? unpackSeat(session.get(SEAT_KEY), code) : null;
+  const mine = new Host({ maxGuests: fourUp() ? 3 : 1, ...seat });
   host = mine;
   mine.refuse = (peer, client, pid) => relay.isBanned(peer, client, pid);
   mine.addEventListener("status", ({ detail }) => {
@@ -373,12 +392,14 @@ function restartWithFreshCode() {
 }
 
 function stopHosting() {
+  session.remove(SEAT_KEY);
   clearTimeout(matchTimer);
   resuming = null;
   clearOnline();
   relay.reset();
   session.remove(BANNED_PIDS_KEY);
   resetChat();
+  host?.farewell({ type: "bye" });
   host?.close();
   host = null;
   role = null;
@@ -459,6 +480,15 @@ function resumeOnline() {
   match = { role: "guest", size: rec.size, joinUntil: Date.now() + MATCH_JOIN_RETRY_MS };
   $("netTitle").textContent = "Online match";
   join(rec.code);
+}
+
+// So a reload hosts this code again, like a reopened online match.
+function keepPartyForReload() {
+  const rec = unpackOnline(session.get(ONLINE_KEY));
+  const base = rec?.role === "host" && rec.code === code ? rec : { role: "host", code, size: 2, plan };
+  session.set(ONLINE_KEY, packOnline(base));
+  const seat = packSeat(code, host?.seatPid, host?.seatLocked);
+  if (seat) session.set(SEAT_KEY, seat);
 }
 
 function cancelSearch() {
@@ -670,7 +700,10 @@ async function startNetworkGame() {
       sideChoice: plan.side,
       time: plan.time,
     });
-    if (g) g.netGame = ++netGame;
+    if (g) {
+      g.netGame = ++netGame;
+      host?.lockSeat();
+    }
   } finally {
     startingGame = false;
   }
@@ -911,8 +944,9 @@ function kickGuest(key) {
 }
 
 // Guest: the host removed this device.
-function onKicked() {
+function onKicked(text = "The host removed you from the game.") {
   if (role !== "guest") return;
+  stopRejoin();
   attemptId++;
   clearTimeout(prefetchTimer);
   prefetch = null;
@@ -935,7 +969,7 @@ function onKicked() {
   $("matchAgainBtn").classList.add("hidden");
   renderLobby();
   renderBar();
-  setNetStatus("The host removed you from the game.", true);
+  setNetStatus(text, true);
 }
 
 /* ---- joining ---- */
@@ -975,8 +1009,12 @@ const session = {
 };
 
 // `forceRelay` skips the direct attempt, for testing from the console.
-export async function join(input, { forceRelay = false } = {}) {
+export async function join(input, { forceRelay = false, rejoin = false } = {}) {
   cancelSearch();
+  if (!rejoin) {
+    stopRejoin();
+    seatFull = false;
+  }
   const c = normaliseCode(input);
   if (!isValidCode(c)) {
     setNetStatus(`A code is ${CODE_LENGTH} characters.`, true);
@@ -1107,6 +1145,8 @@ function onGuestStatus({ status, message, relay, type }) {
   if (status === "connecting" && relay && !inGame) {
     setNetStatus("Trying another route.");
   } else if (status === "connected") {
+    stopRejoin();
+    connectedSince = Date.now();
     reconnects = 0;
     if (relay) session.set(RELAY_KEY, code);
     else session.remove(RELAY_KEY);
@@ -1125,6 +1165,15 @@ function onGuestStatus({ status, message, relay, type }) {
         renderBar();
       });
     }
+  } else if (seatFull) {
+    return;
+  } else if (status === "dropped" && inGame) {
+    hostGone();
+    return;
+  } else if (rejoinUntil && (status === "error" || status === "unreachable")) {
+    // Not back on the broker yet (peer-unavailable) or not reachable: keep trying.
+    scheduleRejoin();
+    return;
   } else if (status === "dropped") {
     // Probably coming back: try again quietly a few times.
     if (reconnects < 3) {
@@ -1146,6 +1195,77 @@ function onGuestStatus({ status, message, relay, type }) {
   renderBar();
   game.refresh();
   four.refresh();
+}
+
+// The host went away or stopped answering: hang up the dead link and keep
+// trying the same code, for a while, while a game is on.
+function hostGone() {
+  if (role !== "guest" || seatFull || !netGameOn()) return;
+  if (!rejoinUntil) {
+    rejoinUntil = Date.now() + REJOIN_MS;
+    rejoinStep = 0;
+  }
+  attemptId++;
+  fetchingRelay = false;
+  const old = guest;
+  guest = null;
+  old?.close();
+  scheduleRejoin();
+}
+
+function scheduleRejoin() {
+  clearTimeout(rejoinTimer);
+  if (!rejoinUntil) return;
+  if (Date.now() >= rejoinUntil) {
+    giveUpRejoin();
+    return;
+  }
+  const delay = REJOIN_DELAYS_MS[Math.min(rejoinStep++, REJOIN_DELAYS_MS.length - 1)];
+  const c = code;
+  rejoinTimer = setTimeout(() => {
+    if (role === "guest" && code === c && rejoinUntil) join(c, { rejoin: true });
+  }, delay);
+  renderBar();
+  game.refresh();
+  four.refresh();
+}
+
+function stopRejoin() {
+  rejoinUntil = 0;
+  rejoinStep = 0;
+  clearTimeout(rejoinTimer);
+}
+
+// Out of time: leave the board for the net panel, with its retry button.
+function giveUpRejoin() {
+  stopRejoin();
+  attemptId++;
+  const old = guest;
+  guest = null;
+  old?.close();
+  lobby = null;
+  game.endGame();
+  game.showPanel("net");
+  $("hostView").classList.add("hidden");
+  $("newCodeBtn").classList.add("hidden");
+  $("matchAgainBtn").classList.add("hidden");
+  renderLobby();
+  renderBar();
+  setNetStatus("Host disconnected. Could not reconnect.", true);
+  $("netRetryBtn").classList.remove("hidden");
+}
+
+// The host said the game is full: this device is not the seated guest.
+function onSeatFull(started) {
+  seatFull = true;
+  stopRejoin();
+  attemptId++;
+  const old = guest;
+  guest = null;
+  old?.close();
+  setNetStatus(started ? "That game has already started." : "This game is full.", true);
+  $("netRetryBtn").classList.remove("hidden");
+  renderBar();
 }
 
 function validSnapshot(s) {
@@ -1258,7 +1378,14 @@ function onGuestMessage(message) {
       onKicked();
       return;
     case "full":
-      setNetStatus(message.started === true ? "That game has already started." : "That game is full.", true);
+      onSeatFull(message.started === true);
+      return;
+    case "host-reload":
+      // The host's page is unloading; it reopens the same code.
+      hostGone();
+      return;
+    case "bye":
+      onKicked(HOST_LEFT_TEXT);
       return;
     case "old":
       setNetStatus("The host's device is on a different version. Reload both and try again.", true);
@@ -1269,6 +1396,7 @@ function onGuestMessage(message) {
 }
 
 function leaveGuest() {
+  stopRejoin();
   endMatch();
   resetChat();
   attemptId++;
@@ -1291,6 +1419,7 @@ function closeAll() {
   attemptId++;
   clearTimeout(prefetchTimer);
   fetchingRelay = false;
+  host?.farewell({ type: "bye" });
   host?.close();
   host = null;
   guest?.close();
@@ -1341,6 +1470,9 @@ function renderBar(problem) {
     } else if (guest?.status === "connected") {
       tone = "warn";
       text = "The connection looks stale.";
+    } else if (rejoinUntil) {
+      tone = "warn";
+      text = "Host disconnected. Reconnecting.";
     } else if (fetchingRelay || (guest?.status === "connecting" && mode === "relay")) {
       text = "Reconnecting. Trying another route.";
     } else if (guest?.status === "connecting" || guest?.status === "dropped") {
@@ -1401,6 +1533,8 @@ function tick() {
       }
     }
   }
+  // A link that looks open but the host stopped sending: treat it as gone.
+  if (role === "guest" && guest?.status === "connected" && Date.now() - Math.max(lastState, connectedSince) > HOST_STALE_MS) hostGone();
   if (role === "guest" || (role === "host" && four.current())) renderBar();
   chatActive((role === "host" && host?.links.size > 0) || (role === "guest" && guest?.status === "connected"));
   if (!role && chatHasContent()) resetChat();
@@ -1482,6 +1616,13 @@ export function initMultiplayer({ joinCode } = {}) {
   setInterval(() => role === "host" && broadcast(), SNAPSHOT_MS);
   setInterval(tick, TICK_MS);
   setInterval(() => role === "guest" && guest?.send({ type: "ping" }), PING_MS);
+
+  // A host page unloading tells its guest, and keeps the code for the reload.
+  window.addEventListener("pagehide", () => {
+    if (role !== "host" || !host) return;
+    if (!fourUp() && (netGameOn() || host.links.size)) keepPartyForReload();
+    host.farewell({ type: "host-reload" });
+  });
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;

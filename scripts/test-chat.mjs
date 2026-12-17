@@ -156,7 +156,7 @@ expect("pid ban: cleared with the session", !r3.isBanned("new", "new", pid) && r
 
     const noPid = dial(h, "p3", "c3");
     noPid.h.data(hello({}));
-    if (guests === 1) expect("two-player: unbanned newcomer replaces incumbent only after hello", good.closed && h.links.get("p3") === noPid);
+    if (guests === 1) expect("two-player: a different (or missing) player id does not take the held seat", !good.closed && h.links.get("good") === good && noPid.sent[0]?.type === "full" && noPid.closed && !h.links.has("p3"));
     else expect("four-player: unbanned newcomer seated after hello", h.links.get("p3") === noPid && !good.closed);
 
     const old = dial(h, "oldv", "co");

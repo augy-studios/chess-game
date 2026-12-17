@@ -158,6 +158,7 @@ node scripts/test-engine.mjs       # rules: perft, Chess960 castling, draws
 node scripts/test-engine4.mjs      # four-player rules, and computer games to the end
 node scripts/test-verify.mjs       # the API's game check, without a database
 node scripts/test-ai.mjs           # same seed, same game; speed per level
+node scripts/test-seat.mjs         # who gets the one guest seat
 ```
 
 `test-engine.mjs --deep` adds the slow perft depths. `test-ai.mjs --matches`

@@ -65,6 +65,39 @@ export function isValidCode(input) {
   return code.length === CODE_LENGTH && [...code].every((c) => CODE_ALPHABET.includes(c));
 }
 
+/* ---- seat ---- */
+
+// Who may take the one guest seat of a two-player host. The seat is held
+// while someone is connected, or for the whole game once it has started. A
+// held seat only goes to its own player id; no id never matches. Returns
+// "seat" or "full".
+export function seatVerdict({ seatPid = null, locked = false, connected = false, pid = null }) {
+  if (!locked && !connected) return "seat";
+  return pid && pid === seatPid ? "seat" : "full";
+}
+
+// The seat across a host reload (sessionStorage, same code, 15 minutes), so a
+// third device still gets "full" before the real guest says hello again.
+export const SEAT_KEY = "uwuchess.seat";
+export const SEAT_TTL_MS = 15 * 60 * 1000;
+
+export function packSeat(code, seatPid, locked, now = Date.now()) {
+  return seatPid && locked ? JSON.stringify({ code, pid: seatPid, at: now }) : null;
+}
+
+export function unpackSeat(raw, code, now = Date.now()) {
+  try {
+    const r = JSON.parse(raw ?? "null");
+    const pid = validPlayerId(r?.pid);
+    if (r && r.code === code && pid && Number.isFinite(r.at) && now - r.at < SEAT_TTL_MS && r.at - now < 60000) {
+      return { seatPid: pid, seatLocked: true };
+    }
+  } catch {
+    // Damaged: no seat held.
+  }
+  return null;
+}
+
 /* ---- relay ---- */
 
 // In memory only: the credentials are a spending token, never stored.
@@ -235,7 +268,7 @@ class Connection extends EventTarget {
 /* ---- host ---- */
 
 export class Host extends Connection {
-  constructor({ maxGuests = 1 } = {}) {
+  constructor({ maxGuests = 1, seatPid = null, seatLocked = false } = {}) {
     super();
     this.maxGuests = maxGuests;
     this.links = new Map(); // guest peer id -> open link
@@ -244,6 +277,8 @@ export class Host extends Connection {
     // Links that have opened and not yet said hello: link -> timer. Nothing
     // is seated, listed or displaced for one until its hello passes `refuse`.
     this.pending = new Map();
+    this.seatPid = seatPid; // two players: the player id that holds the guest seat
+    this.seatLocked = seatLocked; // two players: a game has started, so the seat is kept
   }
 
   async start(code) {
@@ -284,6 +319,11 @@ export class Host extends Connection {
     if (this.links.get(link.peer) === link) super.onLinkData(link, message);
   }
 
+  // Keeps the seat for its player id once a game has started.
+  lockSeat() {
+    this.seatLocked = true;
+  }
+
   clearPending(link) {
     clearTimeout(this.pending.get(link));
     this.pending.delete(link);
@@ -305,8 +345,11 @@ export class Host extends Connection {
     if (this.refuse?.(link.peer, client, pid)) return turnAway("kicked");
     if (message.v !== PROTOCOL_VERSION) return turnAway("old", { v: PROTOCOL_VERSION });
     if (this.maxGuests === 1) {
-      // The newcomer replaces the incumbent.
+      const connected = this.links.size > 0;
+      if (seatVerdict({ seatPid: this.seatPid, locked: this.seatLocked, connected, pid }) === "full") return turnAway("full");
+      // The same player coming back: its old link is dead or dying.
       for (const old of [...this.links.values()]) this.drop(old);
+      this.seatPid = pid;
     } else if (client && [...this.links.values()].some((old) => old.metadata?.client === client)) {
       // The same browser coming back: its old link is dead or dying.
       for (const old of [...this.links.values()]) if (old.metadata?.client === client) this.drop(old);
@@ -349,6 +392,8 @@ export class Host extends Connection {
   kick(id) {
     const link = this.links.get(id);
     if (!link) return;
+    this.seatPid = null;
+    this.seatLocked = false;
     this.links.delete(id);
     try {
       link.send({ type: "kicked" });
@@ -373,6 +418,20 @@ export class Host extends Connection {
       } catch {
         // Closed between the check and the send; its close handler reports it.
       }
+    }
+  }
+
+  // Tells every guest why this host is going, then closes with a flush so the
+  // message arrives. `host-reload` for a page unloading, `bye` for leaving.
+  farewell(message) {
+    for (const link of [...this.links.values()]) {
+      try {
+        link.send(message);
+      } catch {
+        // Already closing.
+      }
+      this.links.delete(link.peer);
+      link.close({ flush: true });
     }
   }
 
