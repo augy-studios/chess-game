@@ -38,7 +38,7 @@
 // 5. The computer's Web Worker (js/ai-worker.js) is precached like any other
 //    module, so the computer plays offline.
 
-const VERSION = "uwuchess-v20";
+const VERSION = "uwuchess-v21";
 
 const SHELL = `uwuchess-shell-${VERSION}`;
 
@@ -78,6 +78,7 @@ const PRECACHE = [
   "/js/fullscreen.js",
   "/js/game.js",
   "/js/glass.js",
+  "/js/glass-blobs.js",
   "/js/glass-page.js",
   "/js/game4.js",
   "/js/icons.js",

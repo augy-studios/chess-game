@@ -21,7 +21,7 @@ The header (in full screen, the tray's buttons), the four-player board's zoom
 buttons, the chat and the dialogs are liquid glass, to
 `docs/liquid-glass-spec.md` at the repo root: they bend the page behind them
 in Chromium, and are frosted with lit edges elsewhere. The game card is
-content, so it stays plain. `js/glass-page.js` and `css/liquid-glass.css` are
+content, so it stays plain. `js/glass-page.js`, `js/glass-blobs.js` and `css/liquid-glass.css` are
 copied from the spec unchanged; `js/glass.js` says what is glass here.
 Graphics Low in Settings brings back the plain frosted glass.
 
